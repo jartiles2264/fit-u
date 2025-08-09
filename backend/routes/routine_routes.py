@@ -2,13 +2,17 @@
 
 import os
 import unicodedata
-import subprocess
 from flask import Blueprint, request, jsonify
 from dotenv import load_dotenv, find_dotenv
 from supabase_helper import save_routine, get_routines, supabase_auth
 
+from google import genai
+from google.genai import types
+
 # Carga variables de entorno
 load_dotenv(find_dotenv())
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 
 routine_bp = Blueprint('routine', __name__, url_prefix='/routine')
 
@@ -45,21 +49,30 @@ def generate_routine():
         f"Eres un entrenador personal profesional. Crea una rutina de gimnasio de {days} días "
         f"por semana para un usuario de {age} años, {weight} kg, {height} cm, "
         f"género {gender}, objetivo {goal} y nivel {level}. "
-        "Incluye ejercicios, series, repeticiones y tiempos de descanso por serie de mínimo 2 minutos y máximo 3 minutos. En vez de conjuntos escribe series, da correctamente los nombres de los ejercicios y al lado pon en parentesis sus nombres en inglés. También por ejemplo se inteligente en cuanto a los dias para entrenar todos los musculos, si se elige 3 dias lo mas probable es q almenos en un dia haya q hacer cuerpo completo y luego un dia torso y otro pierna y asi, si son 4 ahi se puede ser mas flexible y enforcarse en grupos diferentes por dias dependiendo,  o si son 5 lo mismo."
+        "Incluye ejercicios, series, repeticiones y tiempos de descanso por serie de mínimo 2 minutos y máximo 3 minutos. "
+        "En vez de conjuntos escribe series, da correctamente los nombres de los ejercicios y al lado pon en paréntesis sus nombres en inglés. "
+        "Sé inteligente en cuanto a los días para entrenar todos los músculos."
     )
-        # Normalizar acentos en prompt (ASCII fallback)
+
+    # Normalizar acentos en prompt (ASCII fallback)
     prompt = unicodedata.normalize('NFKD', raw_prompt).encode('ascii', 'ignore').decode('ascii')
 
     try:
-        proc = subprocess.run([
-            "ollama", "run", "mistral", prompt
-        ], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        # Decodifica con UTF-8 para mantener tildes
-        routine_text = proc.stdout.decode('utf-8')
-    except FileNotFoundError:
-        return jsonify({"error": "Ollama no instalado o no en PATH"}), 500
+        # Inicializar cliente Gemini con la API key
+        client = genai.Client(api_key=GEMINI_API_KEY)
+
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                thinking_config=types.ThinkingConfig(thinking_budget=0)  # Desactiva "pensamiento" para mayor rapidez
+            ),
+        )
+
+        routine_text = response.text
+
     except Exception as e:
-        return jsonify({"error": f"Error generando rutina: {e}"}), 500
+        return jsonify({"error": f"Error generando rutina con Gemini: {e}"}), 500
 
     routine_data = {
         "age": age,
@@ -71,12 +84,14 @@ def generate_routine():
         "days": days,
         "routine_text": routine_text
     }
+
     save_res = save_routine(user_id, routine_data)
     save_err = getattr(save_res, 'error', None) or (save_res.get('error') if isinstance(save_res, dict) else None)
     if save_err:
         return jsonify({"error": "Error guardando rutina en la base"}), 500
 
     return jsonify({"routine": routine_text}), 201
+
 
 # Listar rutinas guardadas
 @routine_bp.route('/list', methods=['GET'])
